@@ -1,0 +1,82 @@
+2 10
+2 5
+8 4
+5 8
+7 5
+6 4
+1 2
+4 9
+
+Données  |centroide | centroide2 | centroide3 | cluster précédent  | cluster actuel |
+
+			2 | 10  | 5   | 8    |  1  |  2   |                    |                |
+2 10          0     |     3,6055 |     8,0622 |                    |    1           |
+2 5           5           4,2426       3,1622                           3
+8 4         8,4853        5            7,2801                           2
+5 8         3,6056		  0            7,2111  							2
+7 5         7,0711		 3,6056        6,7082							2
+6 4			7,2111   	 4,1231        5,3852							2
+1 2			8,0623		 7,2111			0								3
+4 9			2,2361       1,4142		   7,6158							2
+
+
+
+
+raisina daholo ny 2 ao amin'ny cluster actuel de atao + chaque colonne
+8 4
+5 8
+6 4
+4 9
+
+lasa 
+
+
+30 30
+
+diviséna par nombre de 2 tao donc 30 / 5 = 6
+
+6 6
+
+
+
+centroide 2 = (6 ; 6)
+
+
+================================
+
+ainsi de suite pour les 1
+
+centroide 1 = (2 ; 10)
+
+centroide 3 = (1,5 ; 3,5)
+
+
+
+
+
+
+
+
+
+
+
+Techniques de defi_algo
+
+
+7-zip
+xz
+Bzip
+Brotli
+Lz4
+Opus
+wma
+Ac-3
+DTS
+AMR
+AVIF
+DjVu
+VP9
+JPEG XC
+PNG-8
+H.265
+VP8

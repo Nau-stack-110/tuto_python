@@ -21,6 +21,8 @@ Modes pour les images :
 
 Onglet Audio : FLAC sans perte pour WAV/AIFF PCM, archivage exact `.rlab` pour
 les formats déjà compressés ou avec perte (MP3/OGG), vérification PCM par hash.
+Un mode « Algorithmes du lab » teste Delta, RLE, BWT, LZ77, LZ78, LZW, Huffman
+et l'arithmétique sur un échantillon PCM ou le fichier complet.
 
 Mesures : gain, RC, temps d'encodage / décodage / total, latence, débit,
           et qualité de reconstruction (MSE, SNR, PSNR, SSIM) avec explications pédagogiques.

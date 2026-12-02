@@ -36,8 +36,9 @@ AUDIO_DIR = ROOT / "audios"
 ORIGINAL_DIR = AUDIO_DIR / "original"
 COMPRESSED_DIR = AUDIO_DIR / "compressed"
 PREVIEW_DIR = AUDIO_DIR / "previews"
+LAB_DIR = AUDIO_DIR / "lab"
 
-for directory in (ORIGINAL_DIR, COMPRESSED_DIR, PREVIEW_DIR):
+for directory in (ORIGINAL_DIR, COMPRESSED_DIR, PREVIEW_DIR, LAB_DIR):
     directory.mkdir(parents=True, exist_ok=True)
 
 AUDIO_EXTENSIONS = ["wav", "flac", "aif", "aiff", "mp3", "ogg", "oga", "opus"]
@@ -53,9 +54,9 @@ WAVEFORM_RATE = 8_000
 WAVEFORM_POINTS = 2_000
 
 # Techniques du lab appliquées aux octets du fichier audio.
-LAB_SAMPLE_BYTES = 512_000
-LAB_BWT_MAX_BYTES = 8_000_000
-LAB_LZ_MAX_BYTES = 32_000_000
+LAB_SAMPLE_BYTES = 512 * 1024
+LAB_BWT_MAX_BYTES = 8 * 1024 * 1024
+LAB_LZ_MAX_BYTES = 32 * 1024 * 1024
 LAB_PIPELINES = {
     "⚡ Auto — meilleure chaîne Rust": "auto",
     "Delta + Huffman": "delta+huffman",
@@ -77,6 +78,7 @@ LAB_PIPELINES = {
     "BWT + RLE + Arithmétique": "bwt+rle+arithmetic",
     "🧪 Chaîne personnalisée…": "custom",
 }
+LAB_LABELS = {value: label for label, value in LAB_PIPELINES.items()}
 LAB_TEST_PIPELINES = [
     "delta",
     "rle",
@@ -93,6 +95,8 @@ LAB_TEST_PIPELINES = [
     "lz77+huffman",
     "lz78+huffman",
     "lzw+huffman",
+    "lz77+arithmetic",
+    "bwt+rle+arithmetic",
     "auto",
 ]
 
@@ -749,7 +753,7 @@ def _rlab_verify(source: Path, archive: Path) -> dict:
 # ──────────────────────────────────────────────────────────────────────────────
 # Métriques et affichage
 # ──────────────────────────────────────────────────────────────────────────────
-def _render_quality_metrics(result: dict) -> None:
+def _render_quality_metrics(result: dict, exact_bytes: bool = False) -> None:
     st.markdown("#### Qualité de reconstruction")
     if result.get("verified"):
         columns = st.columns(4)
@@ -761,14 +765,25 @@ def _render_quality_metrics(result: dict) -> None:
         columns[0].metric("SSIM temps-fréquence", "1.000000")
         columns[1].metric("Erreur max", "0")
         columns[2].metric("Échantillons exacts", "100 %")
-        columns[3].metric("SHA-256 PCM", "identique")
-        st.caption(
-            "MAE, MSE, SNR et PSNR sont ici déduits de l'identité exacte des "
-            "échantillons ; SSIM serait calculée sur le spectrogramme "
-            "temps-fréquence (elle n'est pas définie nativement sur une onde 1D). "
-            "Puisque le hash PCM est identique, ces valeurs valent exactement "
-            "0, 0, ∞, ∞ et 1. La preuve réelle reste le hash PCM calculé en flux."
+        columns[3].metric(
+            "Octets identiques" if exact_bytes else "SHA-256 PCM",
+            "identique",
         )
+        if exact_bytes:
+            st.caption(
+                "Les octets du fichier compressé puis décompressé sont "
+                "strictement identiques. Le PCM l'est donc aussi : MAE=0, "
+                "MSE=0, SNR=∞, PSNR=∞ et SSIM=1 par construction. La preuve "
+                "reste la vérification intégrale du moteur Rust."
+            )
+        else:
+            st.caption(
+                "MAE, MSE, SNR et PSNR sont ici déduits de l'identité exacte des "
+                "échantillons ; SSIM serait calculée sur le spectrogramme "
+                "temps-fréquence (elle n'est pas définie nativement sur une onde 1D). "
+                "Puisque le hash PCM est identique, ces valeurs valent exactement "
+                "0, 0, ∞, ∞ et 1. La preuve réelle reste le hash PCM calculé en flux."
+            )
     else:
         st.error(
             "La vérification PCM a échoué : le FLAC ne reconstruit pas exactement "
@@ -941,6 +956,264 @@ def _render_rlab_result(result: dict, download_key: str) -> None:
                 )
             else:
                 st.error("❌ Le fichier décompressé diffère de l'original.")
+
+
+def _matching_flac_result(path: Path) -> dict | None:
+    result = st.session_state.get("audio_flac_result")
+    if not result:
+        return None
+    signature = result.get("signature")
+    if not signature or signature[0] != str(path):
+        return None
+    if signature[1] != path.stat().st_mtime_ns or signature[2] != path.stat().st_size:
+        return None
+    if not result.get("verified") or result.get("oversized"):
+        return None
+    return result
+
+
+def _render_lab_sample_result(result: dict) -> None:
+    sample = result["sample"]
+    rows = result["rows"]
+    errors = result["errors"]
+    raw_bytes = int(sample["raw_bytes"])
+    best = result.get("best")
+    flac_bytes = sample.get("flac_bytes")
+
+    st.markdown("#### Test comparatif sur un échantillon PCM")
+    columns = st.columns(4)
+    columns[0].metric("Échantillon PCM", fmt_bytes(raw_bytes))
+    columns[1].metric("Durée testée", f"{sample['seconds']:.2f} s")
+    columns[2].metric(
+        "Meilleure chaîne lab",
+        fmt_bytes(best["bytes"]) if best else "—",
+        delta=f"{best['gain']:+.2f} %" if best else None,
+    )
+    columns[3].metric(
+        "FLAC -5 (référence)",
+        fmt_bytes(flac_bytes) if flac_bytes else "—",
+        delta=(
+            f"{(raw_bytes - flac_bytes) / raw_bytes * 100:+.2f} %"
+            if flac_bytes else None
+        ),
+    )
+    st.caption(
+        f"Échantillon : `{sample['sample_codec']}` · {sample['rate']} Hz · "
+        f"{sample['channels']} canal(aux) · extrait à {sample['start']:.2f} s."
+    )
+
+    table_rows = []
+    if flac_bytes is not None:
+        table_rows.append({
+            "Technique": "FLAC -5 (référence)",
+            "Taille": fmt_bytes(flac_bytes),
+            "Gain vs PCM": f"{(raw_bytes - flac_bytes) / raw_bytes * 100:+.2f} %",
+            "Encodage": fmt_ms(sample.get("flac_ms", 0.0)),
+            "Décodage": "—",
+            "Vérification": (
+                "✅ PCM identique" if sample.get("flac_verified")
+                else "❌ PCM différent"
+            ),
+        })
+    for row in rows:
+        technique = row["technique"]
+        if best is not None and row is best:
+            technique = f"🏆 {technique}"
+        table_rows.append({
+            "Technique": technique,
+            "Taille": fmt_bytes(row["bytes"]),
+            "Gain vs PCM": f"{row['gain']:+.2f} %",
+            "Encodage": fmt_ms(row["encode_ms"]),
+            "Décodage": fmt_ms(row["decode_ms"]),
+            "Vérification": (
+                "✅ octets identiques" if row["exact"] else "❌ échec"
+            ),
+        })
+    st.dataframe(table_rows, hide_index=True, width="stretch")
+
+    if errors:
+        with st.expander(f"⚠️ {len(errors)} chaîne(s) en erreur"):
+            for error in errors:
+                st.code(error)
+
+    if flac_bytes is None:
+        if not sample.get("flac_ok"):
+            message = (
+                "FLAC n'est pas applicable à cet échantillon (PCM flottant "
+                "ou paramètres non supportés) : la comparaison se limite aux "
+                "techniques du lab."
+            )
+        else:
+            message = (
+                "FLAC n'a pas pu être utilisé comme référence sur cet "
+                "échantillon : la comparaison se limite aux techniques du lab."
+            )
+        if sample.get("flac_error"):
+            message += f" ({sample['flac_error']})"
+        st.info(message)
+
+    if best is None:
+        st.warning(
+            "Aucune chaîne du lab ne réduit cet échantillon. C'est fréquent "
+            "sur du PCM difficile à modéliser : FLAC reste la référence audio."
+        )
+    elif flac_bytes is None:
+        st.success(
+            f"Meilleure chaîne du lab : **{best['technique']}**, "
+            f"**{fmt_bytes(best['bytes'])}** ({best['gain']:+.2f} % vs PCM)."
+        )
+    elif best["bytes"] >= flac_bytes:
+        difference = (best["bytes"] - flac_bytes) / flac_bytes * 100
+        st.info(
+            f"FLAC -5 reste plus petit que la meilleure chaîne du lab "
+            f"(**{fmt_bytes(flac_bytes)}** contre **{fmt_bytes(best['bytes'])}**, "
+            f"soit {difference:+.2f} %). C'est attendu : FLAC modélise les "
+            "échantillons audio, alors que les algorithmes génériques voient "
+            "des octets."
+        )
+    else:
+        st.success(
+            f"La chaîne **{best['technique']}** bat FLAC -5 sur cet échantillon : "
+            f"**{fmt_bytes(best['bytes'])}** contre **{fmt_bytes(flac_bytes)}**."
+        )
+
+    st.caption(
+        "Échantillon extrait au milieu du fichier, jamais tout le PCM. "
+        "Les tailles incluent l'en-tête `.rlab`. Un résultat sur échantillon "
+        "est indicatif : relance l'application au fichier complet pour le vrai gain."
+    )
+
+
+def _render_lab_full_result(result: dict) -> None:
+    stats = result["stats"]
+    output_path = Path(result["output_path"])
+    input_bytes = int(result["input_bytes"])
+    output_bytes = int(result["output_bytes"])
+    payload_bytes = _to_int(stats.get("payload_bytes"))
+    overhead = _to_int(stats.get("container_overhead"))
+    gain = (input_bytes - output_bytes) / input_bytes * 100 if input_bytes else 0.0
+    gain_payload = (
+        (input_bytes - payload_bytes) / input_bytes * 100 if input_bytes else 0.0
+    )
+    actual_pipeline = stats.get("pipeline", result["pipeline"])
+
+    st.markdown("#### Résultat sur le fichier complet")
+    columns = st.columns(4)
+    columns[0].metric("Fichier original", fmt_bytes(input_bytes))
+    columns[1].metric(
+        "Fichier .rlab",
+        fmt_bytes(output_bytes),
+        delta=f"{gain:+.2f} %",
+    )
+    columns[2].metric(
+        "Payload compressé",
+        fmt_bytes(payload_bytes),
+        delta=f"{gain_payload:+.2f} %",
+        help="Données compressées finales, sans en-tête, comme dans compress_lab.py.",
+    )
+    columns[3].metric(
+        "Chaîne réelle",
+        text_lab._pretty_pipeline(actual_pipeline),
+        help=f"Chaîne demandée : {result['pipeline']}",
+    )
+
+    timing = st.columns(2)
+    timing[0].metric("Encodage Rust", fmt_ms(_to_float(stats.get("encode_ms"))))
+    timing[1].metric(
+        "Décodage + vérification",
+        fmt_ms(_to_float(stats.get("decode_ms"))),
+    )
+
+    if result.get("oversized"):
+        st.warning(
+            f"Le `.rlab` (**{output_bytes:,} octets**) n'est pas plus petit que "
+            f"le fichier original (**{input_bytes:,} octets**). Il n'est pas "
+            "conservé. C'est attendu pour un MP3/OGG/FLAC déjà compressé ou un "
+            "fichier très court."
+        )
+    elif result.get("exact"):
+        st.success(
+            "✅ Sans perte : le moteur Rust a reconstruit **strictement les "
+            "mêmes octets** que le fichier original (vérification intégrale "
+            "pendant la compression)."
+        )
+    else:
+        st.error("La vérification sans perte a échoué : le fichier est supprimé.")
+
+    with st.expander("Détails de vérification", expanded=False):
+        st.code(
+            f"Chaîne demandée : {result['pipeline']}\n"
+            f"Chaîne réelle   : {actual_pipeline}\n"
+            f"Octets source   : {input_bytes:,}\n"
+            f"Octets .rlab    : {output_bytes:,}\n"
+            f"Payload         : {payload_bytes:,}\n"
+            f"En-tête/tables  : {overhead:,}\n"
+            f"Hash FNV-1a     : {stats.get('hash', '—')}\n"
+            f"Vérification    : {'OK' if result.get('exact') else 'ÉCHEC'}"
+        )
+
+    if (
+        output_path.is_file()
+        and result.get("exact")
+        and not result.get("oversized")
+    ):
+        st.download_button(
+            "⬇️ Télécharger l'archive du lab (.rlab)",
+            data=lambda path=output_path: path.open("rb"),
+            file_name=output_path.name,
+            mime="application/octet-stream",
+            key=f"audio_lab_dl_{output_path.name}",
+        )
+
+        verify_key = f"audio_lab_verify_{output_path.name}"
+        verify_button_key = f"{verify_key}_button"
+        if st.button(
+            "🔍 Décompresser et vérifier les octets",
+            key=verify_button_key,
+            help="Décompresse le .rlab et compare le fichier reconstruit à l'original.",
+        ):
+            with st.spinner("Décompression et comparaison octet par octet…"):
+                try:
+                    check = _rlab_verify(Path(result["source_path"]), output_path)
+                    st.session_state[verify_key] = check
+                except Exception as exc:
+                    st.error(f"Vérification impossible : {exc}")
+                    st.session_state.pop(verify_key, None)
+
+        check = st.session_state.get(verify_key)
+        if check:
+            if check["same"]:
+                st.success(
+                    f"✅ Deuxième vérification réussie : {check['bytes']:,} octets "
+                    "strictement identiques à l'original."
+                )
+            else:
+                st.error("❌ Le fichier décompressé diffère de l'original.")
+
+    if result.get("exact"):
+        _render_quality_metrics({"verified": True}, exact_bytes=True)
+
+    flac_result = _matching_flac_result(Path(result["source_path"]))
+    if flac_result and result.get("exact") and not result.get("oversized"):
+        flac_bytes = int(flac_result["output_bytes"])
+        level = flac_result["level"]
+        if flac_bytes < output_bytes:
+            percent = (output_bytes - flac_bytes) / max(output_bytes, 1) * 100
+            st.info(
+                f"FLAC -{level} sur ce même fichier : **{fmt_bytes(flac_bytes)}**, "
+                f"soit {percent:.2f} % plus petit que le `.rlab` du lab."
+            )
+        elif flac_bytes > output_bytes:
+            percent = (flac_bytes - output_bytes) / max(flac_bytes, 1) * 100
+            st.success(
+                f"Le `.rlab` du lab est plus petit que FLAC -{level} : "
+                f"**{fmt_bytes(output_bytes)}** contre **{fmt_bytes(flac_bytes)}** "
+                f"({percent:.2f} % de moins)."
+            )
+        else:
+            st.caption(
+                f"Le `.rlab` du lab et FLAC -{level} ont exactement la même taille."
+            )
 
 
 def _flac_comparison_rows(results: list[dict], best_level: int | None) -> pd.DataFrame:
@@ -1157,6 +1430,285 @@ def _run_rlab(path: Path, meta: dict) -> dict:
         "source_path": str(path),
         "output_path": str(output_path),
         "stats": stats,
+        "oversized": oversized,
+    }
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Algorithmes du lab sur l'audio
+# ──────────────────────────────────────────────────────────────────────────────
+def _lab_slug(pipeline: str) -> str:
+    """Nom de fichier sûr pour une chaîne Rust."""
+    return "".join(
+        char if char.isalnum() or char in "_-" else "_"
+        for char in pipeline.lower()
+    )
+
+
+def _cleanup_lab_sample(key: str) -> None:
+    for path in LAB_DIR.glob(f"{key}_sample*"):
+        path.unlink(missing_ok=True)
+
+
+def _lab_sample_format(meta: dict, classification: dict) -> tuple[str, str, int, bool]:
+    """Codec ffmpeg, format brut, octets par échantillon, FLAC applicable.
+
+    Seul un vrai PCM flottant est testé en float. Un MP3/OGG a un `sample_fmt`
+    flottant après décodage, mais on l'extrait en PCM 16 bits pour pouvoir le
+    comparer à FLAC sur le même signal décodé.
+    """
+    bits = meta["bits"]
+    channels = meta["channels"] or 2
+    rate = meta["sample_rate"] or 44_100
+    flac_ok = 1 <= channels <= 8 and 0 < rate <= 655_350
+    if classification["kind"] == "pcm_float":
+        if bits >= 64:
+            return "pcm_f64le", "f64le", 8, False
+        return "pcm_f32le", "f32le", 4, False
+    if bits >= 32:
+        return "pcm_s32le", "s32le", 4, flac_ok
+    if bits >= 24:
+        return "pcm_s24le", "s24le", 3, flac_ok
+    return "pcm_s16le", "s16le", 2, flac_ok
+
+
+def _extract_lab_sample(path: Path, meta: dict, classification: dict) -> dict:
+    """Extrait un court échantillon PCM au milieu du fichier.
+
+    ffmpeg ne décode que la fenêtre utile : le PCM complet n'est jamais chargé.
+    Le WAV de référence est reconstruit depuis le PCM tronqué pour que FLAC et
+    les algorithmes voient exactement les mêmes octets.
+    """
+    key = _file_key(path)
+    _cleanup_lab_sample(key)
+
+    codec, raw_fmt, bytes_per_sample, flac_ok = _lab_sample_format(
+        meta, classification
+    )
+    channels = meta["channels"] or 2
+    rate = meta["sample_rate"] or 44_100
+    frame_bytes = max(1, channels * bytes_per_sample)
+    max_frames = LAB_SAMPLE_BYTES // frame_bytes
+    max_seconds = max_frames / rate
+    duration = meta["duration"]
+    if duration > 0:
+        seconds = min(duration, max_seconds)
+        start = max(0.0, duration / 3.0 - seconds / 2.0)
+        if start + seconds > duration:
+            start = max(0.0, duration - seconds)
+    else:
+        seconds = max_seconds
+        start = 0.0
+
+    raw_path = LAB_DIR / f"{key}_sample.raw"
+    wav_path = LAB_DIR / f"{key}_sample.wav"
+    flac_path = LAB_DIR / f"{key}_sample.flac"
+
+    _run(
+        [
+            FFMPEG, "-v", "error", "-nostdin", "-y",
+            "-ss", f"{start:.6f}", "-i", str(path),
+            "-t", f"{seconds:.6f}",
+            "-map", "0:a:0", "-vn", "-sn", "-dn",
+            "-ac", str(channels), "-ar", str(rate),
+            "-c:a", codec, "-f", raw_fmt, str(raw_path),
+        ],
+        timeout=600,
+    )
+    raw_bytes = raw_path.stat().st_size if raw_path.is_file() else 0
+    usable = min(raw_bytes, LAB_SAMPLE_BYTES)
+    usable -= usable % frame_bytes
+    if usable <= 0:
+        raise RuntimeError("L'échantillon PCM extrait est vide.")
+    with raw_path.open("r+b") as output:
+        output.truncate(usable)
+
+    _run(
+        [
+            FFMPEG, "-v", "error", "-nostdin", "-y",
+            "-f", raw_fmt, "-ar", str(rate), "-ac", str(channels),
+            "-i", str(raw_path),
+            "-c:a", codec, "-f", "wav", str(wav_path),
+        ],
+        timeout=600,
+    )
+
+    flac_bytes = None
+    flac_error = None
+    flac_verified = False
+    flac_ms = 0.0
+    if flac_ok:
+        started = time.perf_counter()
+        try:
+            _run(
+                [FLAC, "-f", "-s", "-5", "-o", str(flac_path), str(wav_path)],
+                timeout=600,
+            )
+            flac_ms = (time.perf_counter() - started) * 1000.0
+            flac_bytes = flac_path.stat().st_size
+            _flac_test(flac_path)
+            wav_hash, wav_pcm = _pcm_sha256(wav_path, timeout=600)
+            flac_hash, flac_pcm = _pcm_sha256(flac_path, timeout=600)
+            flac_verified = wav_hash == flac_hash and wav_pcm == flac_pcm
+            if not flac_verified:
+                flac_error = (
+                    "le PCM décodé du FLAC diffère de l'échantillon WAV."
+                )
+        except Exception as exc:
+            flac_bytes = None
+            flac_error = str(exc)
+        finally:
+            flac_path.unlink(missing_ok=True)
+
+    wav_path.unlink(missing_ok=True)
+    return {
+        "raw_path": raw_path,
+        "raw_bytes": usable,
+        "seconds": usable / (rate * channels * bytes_per_sample),
+        "start": start,
+        "rate": rate,
+        "channels": channels,
+        "sample_codec": codec,
+        "sample_bytes_per_frame": frame_bytes,
+        "flac_ok": flac_ok,
+        "flac_bytes": flac_bytes,
+        "flac_error": flac_error,
+        "flac_verified": flac_verified,
+        "flac_ms": flac_ms,
+    }
+
+
+def _run_lab_sample_comparison(
+    path: Path, meta: dict, classification: dict
+) -> dict:
+    key = _file_key(path)
+    signature = (
+        str(path), path.stat().st_mtime_ns, path.stat().st_size,
+        "lab_sample", LAB_SAMPLE_BYTES,
+    )
+    rows: list[dict] = []
+    errors: list[str] = []
+    sample = None
+    try:
+        with st.spinner("Extraction d'un échantillon PCM au milieu du fichier…"):
+            sample = _extract_lab_sample(path, meta, classification)
+        raw_bytes = int(sample["raw_bytes"])
+        with st.spinner("Test des techniques du lab sur l'échantillon…"):
+            for spec in LAB_TEST_PIPELINES:
+                output_path = LAB_DIR / f"{key}_sample_{_lab_slug(spec)}.rlab"
+                output_path.unlink(missing_ok=True)
+                try:
+                    stats = text_lab.run_codec(
+                        [
+                            "compress", str(sample["raw_path"]),
+                            str(output_path), spec,
+                        ],
+                        timeout=600,
+                    )
+                    output_bytes = output_path.stat().st_size
+                    actual = stats.get("pipeline", spec)
+                    label = LAB_LABELS.get(spec, text_lab._pretty_pipeline(spec))
+                    if spec == "auto":
+                        label = f"Auto → {text_lab._pretty_pipeline(actual)}"
+                    rows.append({
+                        "technique": label,
+                        "spec": spec,
+                        "actual": actual,
+                        "bytes": output_bytes,
+                        "gain": (raw_bytes - output_bytes) / raw_bytes * 100
+                                if raw_bytes else 0.0,
+                        "payload_bytes": _to_int(stats.get("payload_bytes")),
+                        "encode_ms": _to_float(stats.get("encode_ms")),
+                        "decode_ms": _to_float(stats.get("decode_ms")),
+                        "exact": stats.get("exact") == "1",
+                    })
+                except Exception as exc:
+                    errors.append(f"{LAB_LABELS.get(spec, spec)} : {exc}")
+                finally:
+                    output_path.unlink(missing_ok=True)
+    finally:
+        _cleanup_lab_sample(key)
+
+    if sample is None:
+        raise RuntimeError("Impossible d'extraire l'échantillon PCM.")
+
+    rows.sort(key=lambda row: (not row["exact"], row["bytes"]))
+    best = next(
+        (
+            row for row in rows
+            if row["exact"] and row["bytes"] < raw_bytes
+        ),
+        None,
+    )
+    return {
+        "signature": signature,
+        "sample": {key: value for key, value in sample.items() if key != "raw_path"},
+        "rows": rows,
+        "errors": errors,
+        "best": best,
+    }
+
+
+def _lab_stages(pipeline: str) -> set[str]:
+    return {
+        part.strip().lower()
+        for part in pipeline.split("+")
+        if part.strip()
+    }
+
+
+def _lab_full_block_reason(pipeline: str, size: int) -> str | None:
+    if pipeline.strip().lower() == "auto":
+        return None
+    stages = _lab_stages(pipeline)
+    if "bwt" in stages and size > LAB_BWT_MAX_BYTES:
+        return (
+            f"BWT est volontairement limité à {fmt_bytes(LAB_BWT_MAX_BYTES)} "
+            f"pour rester rapide (fichier de {fmt_bytes(size)}). Utilise "
+            "l'échantillon ou une chaîne sans BWT."
+        )
+    if stages & {"lz78", "lzw"} and size > LAB_LZ_MAX_BYTES:
+        return (
+            f"LZ78/LZW sont limités à {fmt_bytes(LAB_LZ_MAX_BYTES)} "
+            f"(fichier de {fmt_bytes(size)}). Utilise l'échantillon ou LZ77."
+        )
+    return None
+
+
+def _run_lab_full(path: Path, pipeline: str) -> dict:
+    key = _file_key(path)
+    input_bytes = path.stat().st_size
+    output_path = COMPRESSED_DIR / f"{key}_lab_{_lab_slug(pipeline)}.rlab"
+    for old in COMPRESSED_DIR.glob(f"{key}_lab_*.rlab"):
+        old.unlink(missing_ok=True)
+    output_path.unlink(missing_ok=True)
+    try:
+        with st.spinner(f"Compression du fichier complet avec `{pipeline}`…"):
+            stats = text_lab.run_codec(
+                ["compress", str(path), str(output_path), pipeline],
+                timeout=7200,
+            )
+    except Exception:
+        output_path.unlink(missing_ok=True)
+        raise
+    output_bytes = output_path.stat().st_size if output_path.is_file() else 0
+    exact = stats.get("exact") == "1"
+    oversized = output_bytes >= input_bytes
+    if not exact or oversized:
+        output_path.unlink(missing_ok=True)
+    return {
+        "kind": "lab_full",
+        "signature": (
+            str(path), path.stat().st_mtime_ns, path.stat().st_size,
+            "lab_full", pipeline,
+        ),
+        "source_path": str(path),
+        "output_path": str(output_path),
+        "pipeline": pipeline,
+        "stats": stats,
+        "input_bytes": input_bytes,
+        "output_bytes": output_bytes,
+        "exact": exact,
         "oversized": oversized,
     }
 
@@ -1379,12 +1931,158 @@ def _render_rlab_controls(
             st.info("La configuration a changé depuis le dernier test : relance l'archivage.")
 
 
+def _render_lab_controls(path: Path, meta: dict, classification: dict) -> None:
+    st.markdown("### 🧪 Algorithmes du lab sur l'audio")
+    st.caption(
+        "Les techniques du laboratoire (Delta, RLE, BWT, LZ77, LZ78, LZW, "
+        "Huffman, arithmétique) peuvent aussi compresser l'audio. Elles voient "
+        "des **octets**, pas des échantillons : le test comparatif montre "
+        "pourquoi FLAC reste généralement meilleur sur du PCM."
+    )
+    mode = st.radio(
+        "Mode",
+        [
+            "🔬 Test rapide (échantillon PCM)",
+            "🚀 Appliquer au fichier complet",
+        ],
+        horizontal=True,
+        key=f"audio_lab_mode_{path.name}",
+    )
+    if mode.startswith("🔬"):
+        _render_lab_sample_controls(path, meta, classification)
+    else:
+        _render_lab_full_controls(path, meta, classification)
+
+
+def _render_lab_sample_controls(
+    path: Path, meta: dict, classification: dict
+) -> None:
+    st.markdown("#### Test comparatif")
+    st.caption(
+        f"Extrait **{fmt_bytes(LAB_SAMPLE_BYTES)}** de PCM au milieu du "
+        "fichier, puis teste toutes les chaînes. Rapide même sur un gros audio."
+    )
+    if classification["kind"] == "lossy":
+        st.warning(
+            "Le PCM testé est le **décodage** du MP3/OGG, pas le master "
+            "d'origine. La comparaison FLAC porte sur ce même PCM décodé."
+        )
+    if classification["kind"] == "pcm_float":
+        st.info(
+            "Échantillon flottant : FLAC n'est pas applicable, le comparatif "
+            "se limite aux techniques du lab."
+        )
+    signature = (
+        str(path), path.stat().st_mtime_ns, path.stat().st_size,
+        "lab_sample", LAB_SAMPLE_BYTES,
+    )
+    if st.button(
+        "🧪 Lancer le comparatif des techniques",
+        type="primary",
+        key=f"audio_lab_sample_run_{path.name}",
+    ):
+        try:
+            result = _run_lab_sample_comparison(path, meta, classification)
+            st.session_state["audio_lab_sample_result"] = result
+        except Exception as exc:
+            st.error(f"Comparatif impossible : {exc}")
+            st.session_state.pop("audio_lab_sample_result", None)
+
+    stored = st.session_state.get("audio_lab_sample_result")
+    if stored is not None:
+        if stored.get("signature") == signature:
+            _render_lab_sample_result(stored)
+        else:
+            st.info("Le fichier a changé depuis le dernier comparatif : relance-le.")
+
+
+def _render_lab_full_controls(
+    path: Path, meta: dict, classification: dict
+) -> None:
+    st.markdown("#### Application au fichier complet")
+    st.caption(
+        "Le moteur Rust compresse les **octets du fichier** (WAV, FLAC, MP3, "
+        "OGG…) et vérifie la reconstruction exacte. Il charge le fichier en "
+        "RAM : sur un très gros audio, préfère FLAC."
+    )
+    if classification["kind"] == "lossy":
+        st.warning(
+            "Le `.rlab` conservera le MP3/OGG **tel quel**. Les algorithmes du "
+            "lab ne restaurent aucune information perdue."
+        )
+
+    labels = list(LAB_PIPELINES)
+    default_index = labels.index("LZ77 + Huffman")
+    label = st.selectbox(
+        "Chaîne du lab",
+        options=labels,
+        index=default_index,
+        key=f"audio_lab_pipeline_{path.name}",
+        help="Auto teste plusieurs chaînes et garde la plus petite. "
+             "Les techniques se composent avec +.",
+    )
+    pipeline = LAB_PIPELINES[label]
+    if pipeline == "custom":
+        custom = st.text_input(
+            "Chaîne personnalisée",
+            value="lz77+huffman",
+            key=f"audio_lab_custom_{path.name}",
+            help="Étages : delta, rle, bwt, lz77, lz78, lzw, huffman, "
+                 "arithmetic. Huffman/Arithmétique doit être en dernier.",
+        )
+        pipeline = custom.strip().lower()
+        if not pipeline:
+            st.warning("Saisis une chaîne, par exemple `lz77+huffman`.")
+            return
+
+    pretty = (
+        "Auto (meilleure chaîne)"
+        if pipeline == "auto"
+        else text_lab._pretty_pipeline(pipeline)
+    )
+    st.caption(
+        f"Chaîne sélectionnée : `{pipeline}` — {pretty}. "
+        "La vérification est intégrale pendant la compression."
+    )
+    block_reason = _lab_full_block_reason(pipeline, path.stat().st_size)
+    if block_reason:
+        st.warning(block_reason)
+        return
+
+    signature = (
+        str(path), path.stat().st_mtime_ns, path.stat().st_size,
+        "lab_full", pipeline,
+    )
+    if st.button(
+        "🚀 Compresser le fichier complet",
+        type="primary",
+        key=f"audio_lab_full_run_{path.name}",
+    ):
+        try:
+            result = _run_lab_full(path, pipeline)
+            st.session_state["audio_lab_full_result"] = result
+        except Exception as exc:
+            st.error(f"Compression impossible : {exc}")
+            st.session_state.pop("audio_lab_full_result", None)
+
+    stored = st.session_state.get("audio_lab_full_result")
+    if stored is not None:
+        if stored.get("signature") == signature:
+            _render_lab_full_result(stored)
+        else:
+            st.info(
+                "La configuration a changé depuis le dernier test : relance "
+                "la compression."
+            )
+
+
 def render_audio_lab() -> None:
     st.subheader("🎵 Compression audio — sans perte")
     st.caption(
         "WAV/AIFF PCM → FLAC sans perte · FLAC → archivage exact · "
         "MP3/OGG → archivage exact avec avertissement « format avec perte » · "
-        "vérification PCM ou octet par octet."
+        "techniques du lab (Delta, RLE, BWT, LZ77, LZ78, LZW, Huffman, "
+        "arithmétique) · vérification PCM ou octet par octet."
     )
 
     st.sidebar.header("🎵 Fichier audio")
@@ -1493,10 +2191,15 @@ def render_audio_lab() -> None:
         )
 
     st.divider()
+    _render_lab_controls(path, meta, classification)
+
+    st.divider()
     st.caption(
         "Le FLAC vérifie le **PCM** (échantillons), pas l'identité octet pour octet "
         "du conteneur WAV/AIFF. Pour une conservation fichier stricte, utilise "
         "l'archivage `.rlab`. Aucun résultat plus gros que l'original n'est conservé. "
         "Les métriques MAE/MSE/SNR/PSNR/SSIM sont affichées pour une reconstruction "
-        "sans perte ; pour le MP3/OGG, seule l'intégrité bit à bit est mesurable."
+        "sans perte ; pour le MP3/OGG, seule l'intégrité bit à bit est mesurable. "
+        "Le mode « algorithmes du lab » applique les techniques génériques du "
+        "laboratoire, pour comparer avec FLAC."
     )
